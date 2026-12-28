@@ -22,7 +22,7 @@ export async function POST(request: NextRequest) {
 
     // Check if this is a Cognito session before attempting refresh
     const { executeQueryOne } = await import('@/lib/db/client');
-    const { SessionRow } = await import('@/types');
+    // const { SessionRow } = await import('@/types');
     
     const sessionData = executeQueryOne<any>(
       `SELECT cognito_refresh_token FROM sessions WHERE id = ?`,

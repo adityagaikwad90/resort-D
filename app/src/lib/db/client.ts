@@ -4,9 +4,10 @@
  */
 
 import Database from 'better-sqlite3';
+import fs from 'fs';
 import path from 'path';
 
-const DB_PATH = path.join(process.cwd(), 'var', 'hotel.db');
+const DB_PATH = process.env.DATABASE_PATH || path.join(process.cwd(), 'var', 'hotel.db');
 
 let db: Database.Database | null = null;
 
@@ -19,6 +20,11 @@ const DEBUG_DB = process.env.DEBUG_DB === 'true' || process.env.NEXT_PUBLIC_DEBU
 export function getDatabase(): Database.Database {
   if (!db) {
     try {
+      const dir = path.dirname(DB_PATH);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+
       if (DEBUG_DB) {
         console.error('[DB] Connecting to database:', DB_PATH);
       }

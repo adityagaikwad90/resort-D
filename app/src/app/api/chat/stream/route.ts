@@ -1,7 +1,7 @@
 /**
  * POST /api/chat/stream
  * Streaming chat endpoint with Amazon Bedrock integration
- * 
+ *
  * This endpoint:
  * 1. Validates user session
  * 2. Exchanges Cognito ID token for temporary AWS credentials via Identity Pool
@@ -15,11 +15,12 @@
 import { NextRequest } from 'next/server';
 import { requireAuth } from '@/lib/auth/middleware';
 import { createErrorResponse } from '@/lib/errors/api-response';
-import { ValidationError, AuthenticationError } from '@/lib/errors';
+import { ValidationError, AuthenticationError, ErrorLogger } from '@/lib/errors';
 import { MCPManager } from '@/lib/bedrock/mcp-manager';
 import { PromptManager } from '@/lib/bedrock/prompt-manager';
 import { ConversationManager } from '@/lib/bedrock/conversation-manager';
-import { ErrorLogger } from '@/lib/errors';
+
+export const dynamic = 'force-dynamic';
 
 // Maximum message length (10,000 characters)
 const MAX_MESSAGE_LENGTH = 10000;
@@ -59,14 +60,14 @@ function checkRateLimit(userId: string): boolean {
 function cleanupRateLimits() {
   const now = Date.now();
   const expiredUsers: string[] = [];
-  
+
   rateLimitMap.forEach((limit, userId) => {
     if (now > limit.resetAt) {
       expiredUsers.push(userId);
     }
   });
-  
-  expiredUsers.forEach(userId => rateLimitMap.delete(userId));
+
+  expiredUsers.forEach((userId) => rateLimitMap.delete(userId));
 }
 
 // Clean up rate limits every 5 minutes
@@ -78,18 +79,16 @@ setInterval(cleanupRateLimits, 5 * 60 * 1000);
 function validateBedrockAvailability(): void {
   const region = process.env.AWS_REGION || process.env.COGNITO_REGION;
   if (!region) {
-    throw new ValidationError(
-      'AI chat service not configured',
-      { reason: 'AWS_REGION not set' }
-    );
+    throw new ValidationError('AI chat service not configured', {
+      reason: 'AWS_REGION not set',
+    });
   }
 
   const modelId = process.env.BEDROCK_MODEL_ID;
   if (!modelId) {
-    throw new ValidationError(
-      'AI chat service not configured',
-      { reason: 'BEDROCK_MODEL_ID not set' }
-    );
+    throw new ValidationError('AI chat service not configured', {
+      reason: 'BEDROCK_MODEL_ID not set',
+    });
   }
 }
 
@@ -102,7 +101,10 @@ export async function POST(request: NextRequest) {
     const session = await requireAuth(request);
     const { userId, role, sessionId } = session;
 
-    ErrorLogger.info(`Chat stream request from user ${userId} with role ${role}`, 'bedrock.stream.start');
+    ErrorLogger.info(
+      `Chat stream request from user ${userId} with role ${role}`,
+      'bedrock.stream.start'
+    );
 
     // Check rate limit
     if (!checkRateLimit(userId)) {
@@ -126,7 +128,7 @@ export async function POST(request: NextRequest) {
 
     // Sanitize message
     const sanitizedMessage = message.trim();
-    
+
     // Generate timestamp for this specific message
     const messageTimestamp = new Date().toLocaleString('en-US', {
       weekday: 'long',
@@ -138,23 +140,24 @@ export async function POST(request: NextRequest) {
       second: '2-digit',
       timeZoneName: 'short',
     });
-    
+
     // Prepend timestamp to user message for temporal context
     const messageWithTimestamp = `[Current time: ${messageTimestamp}]\n\n${sanitizedMessage}`;
 
     // Get ID token from session (needed for Cognito credentials)
-    const { getCognitoIdToken, refreshCognitoTokens, deleteSession } = await import('@/lib/auth/session');
+    const { getCognitoIdToken, refreshCognitoTokens, deleteSession } =
+      await import('@/lib/auth/session');
     let idToken = await getCognitoIdToken(sessionId);
-    
+
     if (!idToken) {
       // Session was invalidated (refresh token expired or no token available)
       throw new AuthenticationError(
         'Your session has expired. Please log in again.',
-        { 
-          userId, 
+        {
+          userId,
           role,
           code: 'SESSION_EXPIRED',
-          requiresLogin: true 
+          requiresLogin: true,
         }
       );
     }
@@ -179,12 +182,17 @@ export async function POST(request: NextRequest) {
     } catch (error) {
       // Try token refresh if credential exchange fails
       const errorMessage = error instanceof Error ? error.message : String(error);
-      if (errorMessage.includes('Token expired') || 
-          errorMessage.includes('NotAuthorizedException') ||
-          errorMessage.includes('Invalid login token')) {
-        ErrorLogger.info('Token expired during credential exchange, attempting refresh...', 'bedrock.auth.refresh');
+      if (
+        errorMessage.includes('Token expired') ||
+        errorMessage.includes('NotAuthorizedException') ||
+        errorMessage.includes('Invalid login token')
+      ) {
+        ErrorLogger.info(
+          'Token expired during credential exchange, attempting refresh...',
+          'bedrock.auth.refresh'
+        );
         const refreshed = await refreshCognitoTokens(sessionId);
-        
+
         if (refreshed) {
           // Retry with new token
           credentials = await identityPoolService.getCredentialsForUser(
@@ -194,17 +202,20 @@ export async function POST(request: NextRequest) {
             role
           );
           idToken = refreshed.idToken;
-          ErrorLogger.info('Successfully recovered from token expiration via refresh', 'bedrock.auth.refresh');
+          ErrorLogger.info(
+            'Successfully recovered from token expiration via refresh',
+            'bedrock.auth.refresh'
+          );
         } else {
           // Refresh failed - invalidate session
           await deleteSession(sessionId);
           throw new AuthenticationError(
             'Your session has expired. Please log in again.',
-            { 
-              userId, 
+            {
+              userId,
               role,
               code: 'SESSION_EXPIRED',
-              requiresLogin: true 
+              requiresLogin: true,
             }
           );
         }
@@ -213,15 +224,21 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    ErrorLogger.info(`Using Cognito Identity Pool credentials for user ${userId}`, 'bedrock.auth');
+    ErrorLogger.info(
+      `Using Cognito Identity Pool credentials for user ${userId}`,
+      'bedrock.auth'
+    );
 
     // Get or create conversation with Cognito credentials
     const conversationManager = new ConversationManager(credentials);
     let conversation;
-    
+
     if (conversationId) {
-      conversation = await conversationManager.getConversation(conversationId, userId);
-      
+      conversation = await conversationManager.getConversation(
+        conversationId,
+        userId
+      );
+
       // If conversation not found (e.g., server restart cleared in-memory storage),
       // create a new conversation instead of throwing an error
       if (!conversation) {
@@ -236,49 +253,63 @@ export async function POST(request: NextRequest) {
     }
 
     // Add user message to conversation (with timestamp for LLM context)
-    await conversationManager.addMessage(conversation.id, {
-      id: `msg_${Date.now()}_user`,
-      role: 'user',
-      content: messageWithTimestamp,
-      timestamp: new Date(),
-    }, userId);
+    await conversationManager.addMessage(
+      conversation.id,
+      {
+        id: `msg_${Date.now()}_user`,
+        role: 'user',
+        content: messageWithTimestamp,
+        timestamp: new Date(),
+      },
+      userId
+    );
 
     // Get user profile information
     const { getCurrentUser } = await import('@/lib/auth/session');
     const user = await getCurrentUser();
-    
+
     // Load role-specific MCP configuration
     const mcpManager = new MCPManager({ debug: true });
     let mcpTools: any[] = [];
     try {
       mcpTools = await mcpManager.getToolsForRole(role);
-      ErrorLogger.info(`Loaded ${mcpTools.length} MCP tools for role ${role}`, 'bedrock.mcp.load');
-      
+      ErrorLogger.info(
+        `Loaded ${mcpTools.length} MCP tools for role ${role}`,
+        'bedrock.mcp.load'
+      );
+
       // Log detailed tool information for debugging
       if (mcpTools.length > 0) {
         ErrorLogger.info(
-          `MCP Tools: ${mcpTools.map(t => t.name).join(', ')}`,
+          `MCP Tools: ${mcpTools.map((t) => t.name).join(', ')}`,
           'bedrock.mcp.tools'
         );
       } else {
-        ErrorLogger.warn('No MCP tools loaded - check MCP server configuration', 'bedrock.mcp.tools');
+        ErrorLogger.warn(
+          'No MCP tools loaded - check MCP server configuration',
+          'bedrock.mcp.tools'
+        );
       }
     } catch (error) {
-      ErrorLogger.warn(`Failed to load MCP tools for role ${role}: ${error}`, 'bedrock.mcp.load');
+      ErrorLogger.warn(
+        `Failed to load MCP tools for role ${role}: ${error}`,
+        'bedrock.mcp.load'
+      );
       ErrorLogger.log(error, 'bedrock.mcp.error');
       // Continue without tools
       mcpTools = [];
     }
-    
+
     // Load role-specific system prompt with user context
     const promptManager = new PromptManager();
     let systemPrompt;
     try {
       // Prepare user context variables for prompt interpolation
-      const toolsList = mcpTools.length > 0 
-        ? mcpTools.map(t => t.name).join(', ')
-        : 'None available';
-      
+      const toolsList =
+        mcpTools.length > 0
+          ? mcpTools.map((t) => t.name).join(', ')
+          : 'None available';
+
       // Generate current timestamp with timezone
       const now = new Date();
       const currentDateTime = now.toLocaleString('en-US', {
@@ -291,7 +322,7 @@ export async function POST(request: NextRequest) {
         second: '2-digit',
         timeZoneName: 'short',
       });
-        
+
       const userContext = {
         userName: user?.name || 'User',
         userEmail: user?.email || '',
@@ -300,18 +331,31 @@ export async function POST(request: NextRequest) {
         tools: toolsList,
         currentDateTime,
       };
-      
-      systemPrompt = await promptManager.getPromptWithVariables(role, userContext);
-      ErrorLogger.info(`Loaded system prompt for role ${role} with user context`, 'bedrock.prompt.load');
+
+      systemPrompt = await promptManager.getPromptWithVariables(
+        role,
+        userContext
+      );
+      ErrorLogger.info(
+        `Loaded system prompt for role ${role} with user context`,
+        'bedrock.prompt.load'
+      );
     } catch (error) {
-      ErrorLogger.warn(`Failed to load system prompt for role ${role}: ${error}`, 'bedrock.prompt.load');
+      ErrorLogger.warn(
+        `Failed to load system prompt for role ${role}: ${error}`,
+        'bedrock.prompt.load'
+      );
       // Use default prompt
       systemPrompt = `You are a helpful AI assistant for hotel ${role}s.`;
     }
 
     // Get conversation history for context
     const contextWindow = parseInt(process.env.CHAT_CONTEXT_WINDOW || '10');
-    const recentMessages = await conversationManager.getRecentMessages(conversation, contextWindow, userId);
+    const recentMessages = await conversationManager.getRecentMessages(
+      conversation,
+      contextWindow,
+      userId
+    );
 
     // Initialize Bedrock service with Cognito Identity Pool credentials
     const { BedrockService } = await import('@/lib/bedrock/client');
@@ -328,24 +372,28 @@ export async function POST(request: NextRequest) {
       async start(controller) {
         try {
           // Send initial message_start event with model info
-          const modelId = process.env.BEDROCK_MODEL_ID || 'us.anthropic.claude-sonnet-4-20250514-v1:0';
+          const modelId =
+            process.env.BEDROCK_MODEL_ID ||
+            'us.anthropic.claude-sonnet-4-20250514-v1:0';
           const messageStartData = JSON.stringify({
             type: 'message_start',
             model: modelId,
             conversationId: conversation.id,
             timestamp: new Date().toISOString(),
           });
-          controller.enqueue(encoder.encode(`event: message_start\ndata: ${messageStartData}\n\n`));
+          controller.enqueue(
+            encoder.encode(`event: message_start\ndata: ${messageStartData}\n\n`)
+          );
 
           let conversationMessages = [...recentMessages];
           let finalAssistantMessage = '';
           const allToolUses: any[] = [];
-          
+
           // Tool use loop: continue until agent provides final text response
           let continueLoop = true;
           let loopCount = 0;
           const maxLoops = parseInt(process.env.CHAT_MAX_TOOL_LOOPS || '5');
-          
+
           while (continueLoop && loopCount < maxLoops) {
             loopCount++;
             let assistantMessage = '';
@@ -356,7 +404,9 @@ export async function POST(request: NextRequest) {
 
             // Stream invoke Bedrock
             const streamOptions = {
-              model: process.env.BEDROCK_MODEL_ID || 'us.anthropic.claude-sonnet-4-20250514-v1:0',
+              model:
+                process.env.BEDROCK_MODEL_ID ||
+                'us.anthropic.claude-sonnet-4-20250514-v1:0',
               messages: conversationMessages,
               systemPrompt,
               maxTokens: parseInt(process.env.BEDROCK_MAX_TOKENS || '4096'),
@@ -364,17 +414,30 @@ export async function POST(request: NextRequest) {
               tools: mcpTools.length > 0 ? mcpTools : undefined,
             };
 
-            for await (const chunk of bedrockService.streamInvoke(streamOptions, userId, role, conversation.id)) {
+            for await (const chunk of bedrockService.streamInvoke(
+              streamOptions,
+              userId,
+              role,
+              conversation.id
+            )) {
               // Handle text content deltas
-              if (chunk.type === 'content_block_delta' && chunk.delta.type === 'text_delta') {
+              if (
+                chunk.type === 'content_block_delta' &&
+                chunk.delta.type === 'text_delta'
+              ) {
                 const text = chunk.delta.text;
                 assistantMessage += text;
                 const data = JSON.stringify({ type: 'token', content: text });
-                controller.enqueue(encoder.encode(`event: token\ndata: ${data}\n\n`));
+                controller.enqueue(
+                  encoder.encode(`event: token\ndata: ${data}\n\n`)
+                );
               }
-              
+
               // Handle tool use start
-              else if (chunk.type === 'content_block_start' && chunk.content_block?.type === 'tool_use') {
+              else if (
+                chunk.type === 'content_block_start' &&
+                chunk.content_block?.type === 'tool_use'
+              ) {
                 hasToolUse = true;
                 currentToolUse = {
                   id: chunk.content_block.id,
@@ -382,123 +445,149 @@ export async function POST(request: NextRequest) {
                 };
                 toolInputJson = '';
               }
-              
+
               // Handle tool input deltas
-              else if (chunk.type === 'content_block_delta' && chunk.delta.type === 'input_json_delta') {
+              else if (
+                chunk.type === 'content_block_delta' &&
+                chunk.delta.type === 'input_json_delta'
+              ) {
                 toolInputJson += chunk.delta.partial_json;
               }
-              
+
               // Handle tool use completion
               else if (chunk.type === 'content_block_stop' && currentToolUse) {
                 try {
                   // Handle empty tool input (Bedrock sometimes sends empty input for tools with no parameters)
-                  const toolInput = toolInputJson.trim() ? JSON.parse(toolInputJson) : {};
+                  const toolInput = toolInputJson.trim()
+                    ? JSON.parse(toolInputJson)
+                    : {};
                   currentToolUse.input = toolInput;
                   toolUses.push(currentToolUse);
 
                   // Send tool_use_start event with complete input parameters
-                  const startData = JSON.stringify({ 
-                    type: 'tool_use_start', 
+                  const startData = JSON.stringify({
+                    type: 'tool_use_start',
                     toolName: currentToolUse.name,
                     input: toolInput,
                   });
-                  controller.enqueue(encoder.encode(`event: tool_use\ndata: ${startData}\n\n`));
+                  controller.enqueue(
+                    encoder.encode(`event: tool_use\ndata: ${startData}\n\n`)
+                  );
 
                   // Execute tool with timeout
-                  const toolTimeout = parseInt(process.env.CHAT_TOOL_TIMEOUT_MS || '30000');
+                  const toolTimeout = parseInt(
+                    process.env.CHAT_TOOL_TIMEOUT_MS || '30000'
+                  );
                   const toolPromise = mcpManager.executeTool(
                     role,
                     currentToolUse.name,
                     toolInput,
                     userId
                   );
-                  
-                  const timeoutPromise = new Promise((_, reject) => 
-                    setTimeout(() => reject(new Error('Tool execution timeout')), toolTimeout)
+
+                  const timeoutPromise = new Promise((_, reject) =>
+                    setTimeout(
+                      () => reject(new Error('Tool execution timeout')),
+                      toolTimeout
+                    )
                   );
-                  
-                  const toolResult = await Promise.race([toolPromise, timeoutPromise]);
+
+                  const toolResult = await Promise.race([
+                    toolPromise,
+                    timeoutPromise,
+                  ]);
 
                   // Store result with tool use
                   currentToolUse.result = toolResult;
 
-                  const resultData = JSON.stringify({ 
+                  const resultData = JSON.stringify({
                     type: 'tool_result',
                     toolName: currentToolUse.name,
-                    result: toolResult 
+                    result: toolResult,
                   });
-                  controller.enqueue(encoder.encode(`event: tool_result\ndata: ${resultData}\n\n`));
-                  
+                  controller.enqueue(
+                    encoder.encode(`event: tool_result\ndata: ${resultData}\n\n`)
+                  );
                 } catch (error) {
                   ErrorLogger.log(error, 'bedrock.tool.execute');
-                  const errorMessage = error instanceof Error ? error.message : 'Tool execution failed';
+                  const errorMessage =
+                    error instanceof Error
+                      ? error.message
+                      : 'Tool execution failed';
                   currentToolUse.error = errorMessage;
-                  
-                  const errorData = JSON.stringify({ 
+
+                  const errorData = JSON.stringify({
                     type: 'tool_error',
                     toolName: currentToolUse?.name || 'unknown',
-                    error: errorMessage
+                    error: errorMessage,
                   });
-                  controller.enqueue(encoder.encode(`event: tool_error\ndata: ${errorData}\n\n`));
+                  controller.enqueue(
+                    encoder.encode(`event: tool_error\ndata: ${errorData}\n\n`)
+                  );
                 }
-                
+
                 currentToolUse = null;
                 toolInputJson = '';
               }
-              
+
               // Handle errors
               else if (chunk.type === 'error') {
                 const data = JSON.stringify({ type: 'error', error: chunk.error });
-                controller.enqueue(encoder.encode(`event: error\ndata: ${data}\n\n`));
+                controller.enqueue(
+                  encoder.encode(`event: error\ndata: ${data}\n\n`)
+                );
               }
-              
+
               // Handle message stop (end of stream)
               else if (chunk.type === 'message_stop') {
                 break;
               }
             }
-            
+
             // If tools were used, add assistant message with tool uses and tool results to conversation
             if (hasToolUse && toolUses.length > 0) {
               // Build assistant message content with tool uses
               const assistantContent: any[] = [];
-              
+
               if (assistantMessage) {
                 assistantContent.push({
                   type: 'text',
-                  text: assistantMessage
+                  text: assistantMessage,
                 });
               }
-              
+
               // Add tool uses to content
               for (const toolUse of toolUses) {
                 assistantContent.push({
                   type: 'tool_use',
                   id: toolUse.id,
                   name: toolUse.name,
-                  input: toolUse.input
+                  input: toolUse.input,
                 });
               }
-              
+
               // Add assistant message to conversation
               conversationMessages.push({
                 role: 'assistant',
-                content: assistantContent as any // Content can be string or array for tool use
+                content: assistantContent as any,
               });
-              
+
               // Build user message with tool results
               const toolResultContent: any[] = [];
-              
+
               for (const toolUse of toolUses) {
                 // Extract content from tool result
                 let resultContent: any;
-                
+
                 if (toolUse.error) {
                   // Error case: use error message as string
                   resultContent = toolUse.error;
                 } else if (toolUse.result) {
                   // Check if result has nested content array (MCP format)
-                  if (toolUse.result.content && Array.isArray(toolUse.result.content)) {
+                  if (
+                    toolUse.result.content &&
+                    Array.isArray(toolUse.result.content)
+                  ) {
                     // Extract content blocks from MCP response
                     resultContent = toolUse.result.content;
                   } else if (typeof toolUse.result === 'string') {
@@ -511,23 +600,23 @@ export async function POST(request: NextRequest) {
                 } else {
                   resultContent = 'No result';
                 }
-                
+
                 toolResultContent.push({
                   type: 'tool_result',
                   tool_use_id: toolUse.id,
-                  content: resultContent
+                  content: resultContent,
                 });
               }
-              
+
               // Add tool results as user message
               conversationMessages.push({
                 role: 'user',
-                content: toolResultContent as any // Content can be string or array for tool results
+                content: toolResultContent as any,
               });
-              
+
               // Track all tool uses
               allToolUses.push(...toolUses);
-              
+
               // Continue loop to get agent's response to tool results
               continueLoop = true;
             } else {
@@ -538,31 +627,40 @@ export async function POST(request: NextRequest) {
           }
 
           // Save final assistant message to conversation
-          await conversationManager.addMessage(conversation.id, {
-            id: `msg_${Date.now()}_assistant`,
-            role: 'assistant',
-            content: finalAssistantMessage,
-            timestamp: new Date(),
-            toolUses: allToolUses.length > 0 ? allToolUses : undefined,
-          }, userId);
+          await conversationManager.addMessage(
+            conversation.id,
+            {
+              id: `msg_${Date.now()}_assistant`,
+              role: 'assistant',
+              content: finalAssistantMessage,
+              timestamp: new Date(),
+              toolUses: allToolUses.length > 0 ? allToolUses : undefined,
+            },
+            userId
+          );
 
           // Send done event with conversation ID
-          const doneData = JSON.stringify({ 
-            type: 'done', 
-            conversationId: conversation.id 
+          const doneData = JSON.stringify({
+            type: 'done',
+            conversationId: conversation.id,
           });
           controller.enqueue(encoder.encode(`event: done\ndata: ${doneData}\n\n`));
 
-          ErrorLogger.info(`Chat stream completed for user ${userId}`, 'bedrock.stream.complete');
+          ErrorLogger.info(
+            `Chat stream completed for user ${userId}`,
+            'bedrock.stream.complete'
+          );
           controller.close();
-          
         } catch (error) {
           ErrorLogger.log(error, 'bedrock.stream.error');
-          
+
           // Send error event
-          const errorMessage = error instanceof Error ? error.message : 'Stream error occurred';
+          const errorMessage =
+            error instanceof Error ? error.message : 'Stream error occurred';
           const data = JSON.stringify({ type: 'error', error: errorMessage });
-          controller.enqueue(encoder.encode(`event: error\ndata: ${data}\n\n`));
+          controller.enqueue(
+            encoder.encode(`event: error\ndata: ${data}\n\n`)
+          );
           controller.close();
         }
       },
@@ -573,10 +671,9 @@ export async function POST(request: NextRequest) {
       headers: {
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-cache',
-        'Connection': 'keep-alive',
+        Connection: 'keep-alive',
       },
     });
-
   } catch (error) {
     ErrorLogger.log(error, 'bedrock.stream.request');
     return createErrorResponse(error, 'bedrock.stream');

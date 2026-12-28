@@ -89,11 +89,14 @@ export class OpenRouterService {
     const decoder = new TextDecoder();
     let buffer = '';
 
-    const toolCalls = new Map<number, {
-      id: string;
-      name: string;
-      arguments: string;
-    }>();
+    const toolCalls = new Map<
+      number,
+      {
+        id: string;
+        name: string;
+        arguments: string;
+      }
+    >();
 
     yield {
       type: 'message_start',
@@ -159,10 +162,13 @@ export class OpenRouterService {
             }
 
             if (call.id) current.id = call.id;
-            if (call.function?.name) current.name +=
-              current.name && call.function.name.startsWith(current.name)
-                ? call.function.name.slice(current.name.length)
-                : current.name ? '' : call.function.name;
+            if (call.function?.name)
+              current.name +=
+                current.name && call.function.name.startsWith(current.name)
+                  ? call.function.name.slice(current.name.length)
+                  : current.name
+                    ? ''
+                    : call.function.name;
 
             if (typeof call.function?.arguments === 'string') {
               current.arguments += call.function.arguments;
@@ -180,7 +186,7 @@ export class OpenRouterService {
         }
       }
 
-      for (const [index] of toolCalls) {
+      for (const [index] of Array.from(toolCalls)) {
         yield { type: 'content_block_stop', index: index + 1 };
       }
 
